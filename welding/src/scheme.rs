@@ -345,13 +345,38 @@ pub(crate) mod cef_backed {
         }
     }
 
-    /// The handler for `scheme` (and `domain`, if given) in this process.
+    /// The handlers registered so far: each producer's request context gets
+    /// them too (profile.rs), since a global factory only serves the global
+    /// context and every producer has its own.
+    static HANDLERS: Mutex<Vec<(String, Option<String>, SchemeHandler)>> = Mutex::new(Vec::new());
+
+    /// The handler for `scheme` (and `domain`, if given) in this process:
+    /// the global context now, and every producer's context made after.
     pub(crate) fn register(scheme: &str, domain: Option<&str>, handler: SchemeHandler) -> bool {
+        crate::callback_lock(&HANDLERS).push((
+            scheme.to_owned(),
+            domain.map(str::to_owned),
+            handler.clone(),
+        ));
         let scheme: cef::CefString = scheme.into();
         let domain: Option<cef::CefString> = domain.map(Into::into);
         let mut factory = WeldSchemeHandlerFactory::new(handler);
         cef::register_scheme_handler_factory(Some(&scheme), domain.as_ref(), Some(&mut factory))
             != 0
+    }
+
+    /// Every handler registered, on a producer's own request context.
+    pub(crate) fn register_on(context: &cef::RequestContext) {
+        for (scheme, domain, handler) in crate::callback_lock(&HANDLERS).iter() {
+            let scheme: cef::CefString = scheme.as_str().into();
+            let domain: Option<cef::CefString> = domain.as_deref().map(Into::into);
+            let mut factory = WeldSchemeHandlerFactory::new(handler.clone());
+            context.register_scheme_handler_factory(
+                Some(&scheme),
+                domain.as_ref(),
+                Some(&mut factory),
+            );
+        }
     }
 }
 
