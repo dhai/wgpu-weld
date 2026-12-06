@@ -89,6 +89,8 @@ impl PendingScripts {
 /// Message names on the browser/renderer channel.
 pub(crate) const EVAL_REQUEST: &str = "weld.eval";
 pub(crate) const EVAL_RESULT: &str = "weld.eval.result";
+/// A page's message to the host (the page bridge, scheme.rs).
+pub(crate) const PAGE_MESSAGE: &str = "weld.message";
 
 /// Wrap the caller's script so the renderer always returns a JSON string.
 ///
@@ -108,10 +110,81 @@ mod cef_backed {
     use cef::*;
     use std::sync::Arc;
 
+    // The page bridge's `postMessage(text)`: the text to the browser
+    // process as `weld.message` (a `WebMessage` event there).
+    cef::wrap_v8_handler! {
+        pub(crate) struct WeldBridgeHandler {}
+
+        impl V8Handler {
+            fn execute(
+                &self,
+                _name: Option<&cef::CefString>,
+                _object: Option<&mut cef::V8Value>,
+                arguments: Option<&[Option<cef::V8Value>]>,
+                _retval: Option<&mut Option<cef::V8Value>>,
+                exception: Option<&mut cef::CefString>,
+            ) -> ::std::os::raw::c_int {
+                crate::callback_boundary(|| {
+                    let text = arguments
+                        .and_then(|a| a.first())
+                        .and_then(Option::as_ref)
+                        .filter(|v| v.is_string() != 0)
+                        .map(|v| cef::CefString::from(&v.string_value()).to_string());
+                    let Some(text) = text else {
+                        if let Some(e) = exception {
+                            *e = "postMessage takes one string".into();
+                        }
+                        return 1;
+                    };
+                    let frame = cef::v8_context_get_current_context().and_then(|c| c.frame());
+                    let name: cef::CefString = super::PAGE_MESSAGE.into();
+                    if let (Some(frame), Some(mut message)) = (frame, cef::process_message_create(Some(&name))) {
+                        if let Some(list) = message.argument_list() {
+                            let text: cef::CefString = text.as_str().into();
+                            list.set_string(0, Some(&text));
+                        }
+                        frame.send_process_message(cef::ProcessId::BROWSER, Some(&mut message));
+                    }
+                    1
+                })
+            }
+        }
+    }
+
     cef::wrap_render_process_handler! {
         pub(crate) struct WeldRenderProcessHandler {}
 
         impl RenderProcessHandler {
+            // The page bridge (scheme.rs), in main frames only: a child
+            // frame (a sandboxed plugin's) gets nothing.
+            fn on_context_created(
+                &self,
+                _browser: Option<&mut cef::Browser>,
+                frame: Option<&mut cef::Frame>,
+                context: Option<&mut cef::V8Context>,
+            ) {
+                crate::callback_boundary(|| {
+                    let (Some(bridge), Some(frame), Some(context)) = (crate::scheme::page_bridge(), frame, context) else {
+                        return;
+                    };
+                    if frame.is_main() == 0 {
+                        return;
+                    }
+                    let Some(global) = context.global() else { return };
+                    let fname: cef::CefString = "postMessage".into();
+                    let mut handler = WeldBridgeHandler::new();
+                    let (Some(mut function), Some(mut object)) = (
+                        cef::v8_value_create_function(Some(&fname), Some(&mut handler)),
+                        cef::v8_value_create_object(None, None),
+                    ) else {
+                        return;
+                    };
+                    object.set_value_bykey(Some(&fname), Some(&mut function), cef::V8Propertyattribute::default());
+                    let key: cef::CefString = bridge.into();
+                    global.set_value_bykey(Some(&key), Some(&mut object), cef::V8Propertyattribute::default());
+                })
+            }
+
             fn on_process_message_received(
                 &self,
                 _browser: Option<&mut cef::Browser>,
@@ -189,6 +262,15 @@ mod cef_backed {
         }
 
         impl App {
+            // Every process: the host's schemes (scheme.rs).
+            fn on_register_custom_schemes(&self, registrar: Option<&mut cef::SchemeRegistrar>) {
+                crate::callback_boundary(|| {
+                    if let Some(registrar) = registrar {
+                        crate::scheme::cef_backed::add_to(registrar);
+                    }
+                })
+            }
+
             fn render_process_handler(&self) -> Option<cef::RenderProcessHandler> {
                 crate::callback_boundary(|| Some(self.render_process_handler.clone()))
             }
