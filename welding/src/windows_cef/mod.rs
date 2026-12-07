@@ -1436,6 +1436,15 @@ impl CefSurfaceProducer for WindowsCefProducer {
         Err(pending("cef_browser_host_t::set_focus"))
     }
 
+    fn unfocus(&mut self) -> Result<(), WeldError> {
+        #[cfg(feature = "cef-runtime")]
+        if let Some(host) = self.browser().and_then(|browser| browser.host()) {
+            crate::cef_input::unfocus(&host);
+            return Ok(());
+        }
+        Err(pending("cef_browser_host_t::set_focus"))
+    }
+
     fn post_web_message(&mut self, message: &str) -> Result<(), WeldError> {
         // Escape the message as a JS string literal and dispatch a MessageEvent
         // on window so that `window.addEventListener("message", ...)` works.

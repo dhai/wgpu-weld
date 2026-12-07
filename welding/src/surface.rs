@@ -1141,6 +1141,11 @@ pub trait CefSurfaceProducer {
     fn send_keyboard_input(&mut self, event: KeyEvent) -> Result<(), WeldError>;
     fn move_focus(&mut self, direction: FocusDirection) -> Result<(), WeldError>;
 
+    /// Take input focus from the browser: the host window lost it.
+    fn unfocus(&mut self) -> Result<(), WeldError> {
+        Err(WeldError::PlatformUnsupported("unfocus is not wired for this producer"))
+    }
+
     fn post_web_message(&mut self, message: &str) -> Result<(), WeldError>;
 
     /// Take the next browser callback in producer-observed order.
