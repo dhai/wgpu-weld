@@ -73,7 +73,11 @@ pub(crate) fn create_with_handler(
         settings.persist_session_cookies = 1;
     }
 
-    cef::request_context_create_context(Some(&settings), handler).ok_or_else(|| {
-        WeldError::SurfaceCreation("cef_request_context_create_context returned None".into())
-    })
+    let context =
+        cef::request_context_create_context(Some(&settings), handler).ok_or_else(|| {
+            WeldError::SurfaceCreation("cef_request_context_create_context returned None".into())
+        })?;
+    // the host's custom scheme handlers (scheme.rs) serve this context too
+    crate::scheme::cef_backed::register_on(&context);
+    Ok(context)
 }

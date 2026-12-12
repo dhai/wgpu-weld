@@ -149,6 +149,7 @@ mod callback_lock_tests {
 pub mod error;
 pub mod native_frame;
 pub mod runtime;
+pub mod scheme;
 pub mod surface;
 mod transfer;
 pub use transfer::FrameTransfer;
@@ -227,6 +228,10 @@ pub use permissions::{PermissionId, PermissionKind};
 #[cfg(all(feature = "cef-runtime", target_os = "windows"))]
 pub use runtime::CefWindowsSandboxContext;
 pub use runtime::{CefLogSeverity, CefRuntime, CefRuntimeConfig, CefSandboxMode};
+pub use scheme::{
+    CustomScheme, SchemeHandler, SchemeRequest, SchemeResponse, custom_schemes, page_bridge,
+    register_custom_schemes, set_page_bridge,
+};
 pub use surface::{
     BrowserFeatureStatus, CefSurfaceCapabilities, CefSurfaceConfig, CefSurfaceEvent,
     CefSurfaceMode, CefSurfaceProducer, ContactDevice, ContextMenuTarget, Cookie, CursorShape,

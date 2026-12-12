@@ -105,3 +105,9 @@ pub fn send_key(host: &cef::BrowserHost, ev: &KeyEvent) {
 pub fn set_focus(host: &cef::BrowserHost, _direction: FocusDirection) {
     host.set_focus(1);
 }
+
+/// Take input focus from the browser (the host window lost it): an open
+/// popup closes, the page's focused element blurs.
+pub fn unfocus(host: &cef::BrowserHost) {
+    host.set_focus(0);
+}
