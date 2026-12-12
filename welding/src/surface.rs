@@ -1240,10 +1240,16 @@ pub enum MouseButton {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MouseAction {
+    /// A button went down: its click count (1, 2 for a double click, ...)
+    /// is counted by the producer, per view (`clicks.rs`).
     Pressed,
+    /// A button went up: the count of the press it ends.
     Released,
     Moved,
     WheelScrolled { delta_x: i32, delta_y: i32 },
+    /// The pointer left the view (a window's cursor-left): the page's
+    /// hover ends (`mouseleave`, `:hover`), the click count starts over.
+    Left,
 }
 
 #[derive(Clone, Debug)]
