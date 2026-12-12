@@ -164,6 +164,8 @@ pub mod app;
 #[cfg_attr(not(feature = "cef-runtime"), allow(dead_code))]
 mod auth;
 #[cfg_attr(not(feature = "cef-runtime"), allow(dead_code))]
+mod clicks;
+#[cfg_attr(not(feature = "cef-runtime"), allow(dead_code))]
 mod cookies;
 #[cfg_attr(not(feature = "cef-runtime"), allow(dead_code))]
 mod cursor;

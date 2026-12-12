@@ -4,6 +4,11 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 // SPDX-License-Identifier: MPL-2.0
 
+use std::collections::HashMap;
+use std::sync::Mutex;
+use std::time::Instant;
+
+use crate::clicks::Clicks;
 use crate::surface::{
     EventModifiers, FocusDirection, KeyEvent, KeyEventKind, MouseAction, MouseButton, MouseEvent,
 };
@@ -11,7 +16,7 @@ use crate::surface::{
 ///
 /// Only compiled under `cef-runtime`. All functions take `&cef::BrowserHost`
 /// (the cef crate's methods are `&self`, not `&mut self`).
-use cef::ImplBrowserHost;
+use cef::{ImplBrowser, ImplBrowserHost};
 
 // CEF event-flag bitmasks — stable ABI values from cef_event_flags_t.
 const EVENTFLAG_SHIFT_DOWN: u32 = 1 << 1;
@@ -48,6 +53,22 @@ fn modifiers(m: EventModifiers) -> u32 {
     f
 }
 
+// Each browser's clicks, by its id: windowless CEF takes the click count
+// from the embedder (clicks.rs), and a host speaks to each view alone.
+static CLICKS: Mutex<Option<HashMap<i32, Clicks>>> = Mutex::new(None);
+
+// `f` on the clicks of the browser `host` drives.
+fn with_clicks<R>(host: &cef::BrowserHost, f: impl FnOnce(&mut Clicks) -> R) -> R {
+    let id = host.browser().map_or(0, |b| b.identifier());
+    let mut all = CLICKS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    f(all.get_or_insert_with(HashMap::new).entry(id).or_default())
+}
+
+/// `ev` (in DIP) to the browser: a press and its release with the click
+/// count the view's clicks give (a double click makes `dblclick`), a
+/// pointer leaving as CEF's mouse-leave.
 pub fn send_mouse(host: &cef::BrowserHost, ev: &MouseEvent) {
     let cef_ev = cef::MouseEvent {
         x: ev.x,
@@ -56,16 +77,22 @@ pub fn send_mouse(host: &cef::BrowserHost, ev: &MouseEvent) {
     };
     match ev.action {
         MouseAction::Pressed => {
-            host.send_mouse_click_event(Some(&cef_ev), cef_button(ev.button), 0, 1);
+            let count = with_clicks(host, |c| c.press(ev.button, ev.x, ev.y, Instant::now()));
+            host.send_mouse_click_event(Some(&cef_ev), cef_button(ev.button), 0, count);
         },
         MouseAction::Released => {
-            host.send_mouse_click_event(Some(&cef_ev), cef_button(ev.button), 1, 1);
+            let count = with_clicks(host, |c| c.release(ev.button));
+            host.send_mouse_click_event(Some(&cef_ev), cef_button(ev.button), 1, count);
         },
         MouseAction::Moved => {
             host.send_mouse_move_event(Some(&cef_ev), 0);
         },
         MouseAction::WheelScrolled { delta_x, delta_y } => {
             host.send_mouse_wheel_event(Some(&cef_ev), delta_x, delta_y);
+        },
+        MouseAction::Left => {
+            with_clicks(host, Clicks::reset);
+            host.send_mouse_move_event(Some(&cef_ev), 1);
         },
     }
 }
