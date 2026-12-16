@@ -234,11 +234,14 @@ pub use scheme::{
     CustomScheme, SchemeHandler, SchemeRequest, SchemeResponse, custom_schemes, page_bridge,
     register_custom_schemes, set_page_bridge,
 };
+#[cfg(feature = "cef-runtime")]
+pub use surface::WebPoster;
 pub use surface::{
     BrowserFeatureStatus, CefSurfaceCapabilities, CefSurfaceConfig, CefSurfaceEvent,
     CefSurfaceMode, CefSurfaceProducer, ContactDevice, ContextMenuTarget, Cookie, CursorShape,
     DragEventKind, DragFile, DragInput, DragOperations, DragPayload, EventModifiers,
     FocusDirection, ImeComposition, KeyEvent, KeyEventKind, MouseAction, MouseButton, MouseEvent,
     NavigationEvent, PopupRect, PopupSurface, ProcessTerminationStatus, SameSite,
-    SnapshotPngCompletion, SnapshotRequestId, TouchInput, TouchPhase, WebRequestId, ZoomCommand,
+    SnapshotPngCompletion, SnapshotRequestId, TouchInput, TouchPhase, WebEventWake, WebEvents,
+    WebRequestId, ZoomCommand,
 };

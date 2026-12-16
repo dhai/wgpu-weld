@@ -96,6 +96,9 @@ pub struct LinuxCefProducer {
     browser_id: i32,
     #[cfg(feature = "cef-runtime")]
     browser: cef::Browser,
+    /// the browser for posters on other threads (`web_poster`); emptied on close
+    #[cfg(feature = "cef-runtime")]
+    poster: Arc<crate::surface::BrowserSlot>,
     #[cfg(feature = "cef-runtime")]
     metrics: Arc<Mutex<crate::view::ViewMetrics>>,
     frame_slot: Arc<Mutex<LinuxFrameSlot>>,
@@ -257,11 +260,15 @@ impl LinuxCefProducer {
             })?;
 
             let browser_id = browser.identifier();
+            let poster = Arc::new(crate::surface::BrowserSlot(Arc::new(Mutex::new(Some(
+                browser.clone(),
+            )))));
             return Ok(LinuxCefProducer {
                 shared_texture,
                 copier,
                 browser_id,
                 browser,
+                poster,
                 metrics,
                 frame_slot,
                 popup_slot,
@@ -409,7 +416,9 @@ impl CefSurfaceProducer for LinuxCefProducer {
 
     fn surface_mode(&self) -> CefSurfaceMode {
         #[cfg(feature = "cef-runtime")]
-        if !self.shared_texture { return CefSurfaceMode::CpuPaint; }
+        if !self.shared_texture {
+            return CefSurfaceMode::CpuPaint;
+        }
         CefSurfaceMode::AcceleratedPaint
     }
 
@@ -425,7 +434,9 @@ impl CefSurfaceProducer for LinuxCefProducer {
         &mut self,
         ctx: &HostWgpuContext,
     ) -> Result<Option<ImportedTexture>, WeldError> {
-        Ok(self.acquire_frame_with_mode(ctx)?.map(|(texture, _)| texture))
+        Ok(self
+            .acquire_frame_with_mode(ctx)?
+            .map(|(texture, _)| texture))
     }
 
     fn acquire_frame_with_mode(
@@ -1127,6 +1138,15 @@ impl CefSurfaceProducer for LinuxCefProducer {
         self.events.poll()
     }
 
+    fn web_events(&self) -> Option<crate::surface::WebEvents> {
+        Some(crate::surface::WebEvents(self.events.clone()))
+    }
+
+    #[cfg(feature = "cef-runtime")]
+    fn web_poster(&self) -> Option<crate::surface::WebPoster> {
+        Some(crate::surface::WebPoster(self.poster.clone()))
+    }
+
     fn execute_script(&mut self, script: &str, source_url: &str) -> Result<(), WeldError> {
         #[cfg(feature = "cef-runtime")]
         if let Some(frame) = self.browser.main_frame() {
@@ -1166,6 +1186,11 @@ impl CefSurfaceProducer for LinuxCefProducer {
             if let Some(host) = self.browser.host() {
                 host.close_browser(true as _);
             }
+            *self
+                .poster
+                .0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
             self.browser_id = 0;
             return Ok(());
         }
