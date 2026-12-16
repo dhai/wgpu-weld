@@ -35,9 +35,7 @@ use dpi::PhysicalSize;
 use crate::native_frame::{D3d11CallbackFrameCopier, WgpuTextureImporter};
 use crate::{
     error::WeldError,
-    native_frame::{
-        Dx12SharedTexture, HostWgpuContext, ImportedTexture, NativeFrame,
-    },
+    native_frame::{Dx12SharedTexture, HostWgpuContext, ImportedTexture, NativeFrame},
     runtime::CefRuntime,
     surface::{
         CefSurfaceConfig, CefSurfaceEvent, CefSurfaceMode, CefSurfaceProducer, FocusDirection,
@@ -628,7 +626,9 @@ impl CefSurfaceProducer for WindowsCefProducer {
         &mut self,
         ctx: &HostWgpuContext,
     ) -> Result<Option<ImportedTexture>, WeldError> {
-        Ok(self.acquire_frame_with_mode(ctx)?.map(|(texture, _)| texture))
+        Ok(self
+            .acquire_frame_with_mode(ctx)?
+            .map(|(texture, _)| texture))
     }
 
     fn acquire_frame_with_mode(
@@ -1457,6 +1457,17 @@ impl CefSurfaceProducer for WindowsCefProducer {
 
     fn poll_web_event(&mut self) -> Option<CefSurfaceEvent> {
         self.events.poll()
+    }
+
+    fn web_events(&self) -> Option<crate::surface::WebEvents> {
+        Some(crate::surface::WebEvents(self.events.clone()))
+    }
+
+    #[cfg(feature = "cef-runtime")]
+    fn web_poster(&self) -> Option<crate::surface::WebPoster> {
+        Some(crate::surface::WebPoster(Arc::new(
+            crate::surface::BrowserSlot(self.browser.clone()),
+        )))
     }
 
     fn execute_script(&mut self, script: &str, source_url: &str) -> Result<(), WeldError> {

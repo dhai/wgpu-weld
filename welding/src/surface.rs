@@ -4,7 +4,10 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 // SPDX-License-Identifier: MPL-2.0
 
-use std::{collections::VecDeque, sync::Mutex};
+use std::{
+    collections::VecDeque,
+    sync::{Arc, Mutex},
+};
 
 use dpi::PhysicalSize;
 
@@ -101,24 +104,147 @@ pub enum CefSurfaceEvent {
     },
 }
 
+/// Called after each event is queued, on the thread that queued it (CEF's).
+pub type WebEventWake = Arc<dyn Fn() + Send + Sync>;
+
 /// Shared callback queue used by every platform producer.
-#[derive(Debug, Default)]
-pub(crate) struct WebEventQueue(Mutex<VecDeque<CefSurfaceEvent>>);
+#[derive(Default)]
+pub(crate) struct WebEventQueue {
+    events: Mutex<VecDeque<CefSurfaceEvent>>,
+    wake: Mutex<Option<WebEventWake>>,
+}
+
+impl std::fmt::Debug for WebEventQueue {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WebEventQueue").finish_non_exhaustive()
+    }
+}
 
 impl WebEventQueue {
     pub(crate) fn push(&self, event: CefSurfaceEvent) {
-        self.0
+        self.events
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .push_back(event);
+        // outside the queue's lock: the woken thread polls at once
+        let wake = self
+            .wake
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        if let Some(wake) = wake {
+            wake();
+        }
     }
 
     pub(crate) fn poll(&self) -> Option<CefSurfaceEvent> {
-        self.0
+        self.events
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .pop_front()
     }
+
+    fn set_wake(&self, wake: Option<WebEventWake>) {
+        *self
+            .wake
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = wake;
+    }
+}
+
+/// A producer's event stream, readable from any thread: a host routes a
+/// browser's messages on a thread of its own instead of its frame loop.
+/// It is the same queue [`CefSurfaceProducer::poll_web_event`] reads, so
+/// a host reads one or the other.
+#[derive(Clone, Debug)]
+pub struct WebEvents(pub(crate) Arc<WebEventQueue>);
+
+impl WebEvents {
+    /// The next event, in the order welding observed them.
+    pub fn poll(&self) -> Option<CefSurfaceEvent> {
+        self.0.poll()
+    }
+
+    /// `wake` runs after each event is queued, on CEF's thread: keep it
+    /// short (signal a thread, never block). `None` stops it.
+    pub fn set_wake(&self, wake: Option<WebEventWake>) {
+        self.0.set_wake(wake);
+    }
+}
+
+/// Posts messages to a producer's page from any thread, as
+/// [`CefSurfaceProducer::post_web_message`] does (a `message` event on
+/// the page's `window`). After the producer closes, posts are dropped.
+#[cfg(feature = "cef-runtime")]
+#[derive(Clone)]
+pub struct WebPoster(pub(crate) Arc<BrowserSlot>);
+
+/// A browser the producer owns, reachable from other threads.
+#[cfg(feature = "cef-runtime")]
+pub(crate) struct BrowserSlot(pub(crate) Arc<Mutex<Option<cef::Browser>>>);
+
+// SAFETY: CEF documents `CefBrowser` and `CefFrame` as callable "on any
+// thread" in the browser process unless a method says otherwise
+// (`main_frame` and `execute_java_script` do not), and their reference
+// counts are atomic; the slot only moves those references between threads.
+#[cfg(feature = "cef-runtime")]
+unsafe impl Send for BrowserSlot {}
+// SAFETY: as above; the Mutex serializes access to the slot itself.
+#[cfg(feature = "cef-runtime")]
+unsafe impl Sync for BrowserSlot {}
+
+#[cfg(feature = "cef-runtime")]
+impl std::fmt::Debug for WebPoster {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WebPoster").finish_non_exhaustive()
+    }
+}
+
+#[cfg(feature = "cef-runtime")]
+impl WebPoster {
+    /// `message` to the page, as a `message` event whose `data` is it.
+    ///
+    /// # Errors
+    /// The browser is gone, or has no main frame yet.
+    pub fn post(&self, message: &str) -> Result<(), WeldError> {
+        use cef::{ImplBrowser, ImplFrame};
+        let browser = self
+            .0
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        let frame = browser
+            .and_then(|b| b.main_frame())
+            .ok_or_else(|| WeldError::BrowserOp("the page has no main frame".into()))?;
+        let code: cef::CefString = web_message_script(message).as_str().into();
+        let url: cef::CefString = "weld://post_web_message".into();
+        frame.execute_java_script(Some(&code), Some(&url), 0);
+        Ok(())
+    }
+}
+
+/// The script that delivers `message` as a `message` event on `window`.
+#[cfg(feature = "cef-runtime")]
+pub(crate) fn web_message_script(message: &str) -> String {
+    let mut out = String::with_capacity(message.len() + 80);
+    out.push_str("window.dispatchEvent(new MessageEvent('message',{data:\"");
+    for c in message.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => {
+                use std::fmt::Write;
+                let _ = write!(out, "\\u{:04x}", c as u32);
+            },
+            c => out.push(c),
+        }
+    }
+    out.push_str("\",origin:'weld'}));");
+    out
 }
 
 #[cfg(test)]
@@ -156,6 +282,43 @@ mod web_event_tests {
     }
 
     #[test]
+    fn a_wake_runs_after_each_event_is_queued_until_cleared() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let events = WebEvents(Arc::new(WebEventQueue::default()));
+        let woken = Arc::new(AtomicUsize::new(0));
+        let seen = Arc::clone(&woken);
+        let queue = Arc::clone(&events.0);
+        // the event is already queued when the wake runs
+        events.set_wake(Some(Arc::new(move || {
+            assert!(queue.events.lock().unwrap().len() > 0);
+            seen.fetch_add(1, Ordering::SeqCst);
+        })));
+        events.0.push(CefSurfaceEvent::WebMessage("one".into()));
+        events.0.push(CefSurfaceEvent::WebMessage("two".into()));
+        assert_eq!(woken.load(Ordering::SeqCst), 2);
+        events.set_wake(None);
+        events.0.push(CefSurfaceEvent::WebMessage("three".into()));
+        assert_eq!(woken.load(Ordering::SeqCst), 2);
+        let texts: Vec<String> = std::iter::from_fn(|| events.poll())
+            .filter_map(|e| match e {
+                CefSurfaceEvent::WebMessage(t) => Some(t),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(texts, ["one", "two", "three"]);
+    }
+
+    #[cfg(feature = "cef-runtime")]
+    #[test]
+    fn a_posted_message_is_one_js_string_literal() {
+        let script = web_message_script("{\"a\":\"x\\\\y\"}\n\u{1}");
+        assert_eq!(
+            script,
+            "window.dispatchEvent(new MessageEvent('message',{data:\"{\\\"a\\\":\\\"x\\\\\\\\y\\\"}\\n\\u0001\",origin:'weld'}));"
+        );
+    }
+
+    #[test]
     fn request_ids_preserve_the_full_u64_space() {
         let id = WebRequestId::new(u64::MAX);
         assert_eq!(id.get(), u64::MAX);
@@ -173,7 +336,7 @@ pub enum CefSurfaceMode {
     AcceleratedPaint,
     /// Owned CPU pixels from software paint or a producer-side copy.
     /// Available regardless of GPU support; requires a texture upload per frame.
-    #[cfg(any(feature = "cpu-paint-fallback",feature = "cef-runtime"))]
+    #[cfg(any(feature = "cpu-paint-fallback", feature = "cef-runtime"))]
     CpuPaint,
     /// No viable surface path (missing CEF GPU support or unsupported OS).
     Unsupported,
@@ -230,12 +393,13 @@ impl CefSurfaceCapabilities {
             target_os = "macos"
         ));
         let accelerated_paint_available = runtime_feature_enabled && supported_platform;
-        let cpu_paint_available =
-            runtime_feature_enabled && supported_platform && cfg!(any(feature = "cpu-paint-fallback", feature = "cef-runtime"));
+        let cpu_paint_available = runtime_feature_enabled
+            && supported_platform
+            && cfg!(any(feature = "cpu-paint-fallback", feature = "cef-runtime"));
         let preferred_mode = if accelerated_paint_available {
             CefSurfaceMode::AcceleratedPaint
         } else {
-            #[cfg(any(feature = "cpu-paint-fallback",feature = "cef-runtime"))]
+            #[cfg(any(feature = "cpu-paint-fallback", feature = "cef-runtime"))]
             {
                 if cpu_paint_available {
                     CefSurfaceMode::CpuPaint
@@ -243,7 +407,7 @@ impl CefSurfaceCapabilities {
                     CefSurfaceMode::Unsupported
                 }
             }
-            #[cfg(not(any(feature = "cpu-paint-fallback",feature = "cef-runtime")))]
+            #[cfg(not(any(feature = "cpu-paint-fallback", feature = "cef-runtime")))]
             {
                 CefSurfaceMode::Unsupported
             }
@@ -1143,13 +1307,28 @@ pub trait CefSurfaceProducer {
 
     /// Take input focus from the browser: the host window lost it.
     fn unfocus(&mut self) -> Result<(), WeldError> {
-        Err(WeldError::PlatformUnsupported("unfocus is not wired for this producer"))
+        Err(WeldError::PlatformUnsupported(
+            "unfocus is not wired for this producer",
+        ))
     }
 
     fn post_web_message(&mut self, message: &str) -> Result<(), WeldError>;
 
     /// Take the next browser callback in producer-observed order.
     fn poll_web_event(&mut self) -> Option<CefSurfaceEvent>;
+
+    /// The same events, readable from any thread ([`WebEvents`]); `None`
+    /// where the backend does not offer it.
+    fn web_events(&self) -> Option<WebEvents> {
+        None
+    }
+
+    /// A poster for this page usable from any thread ([`WebPoster`]);
+    /// `None` where the backend does not offer it.
+    #[cfg(feature = "cef-runtime")]
+    fn web_poster(&self) -> Option<WebPoster> {
+        None
+    }
 
     /// Execute a JavaScript expression in the browser's main frame. CEF
     /// provides this natively (`cef_frame_t::execute_java_script`) without
@@ -1246,7 +1425,10 @@ pub enum MouseAction {
     /// A button went up: the count of the press it ends.
     Released,
     Moved,
-    WheelScrolled { delta_x: i32, delta_y: i32 },
+    WheelScrolled {
+        delta_x: i32,
+        delta_y: i32,
+    },
     /// The pointer left the view (a window's cursor-left): the page's
     /// hover ends (`mouseleave`, `:hover`), the click count starts over.
     Left,
