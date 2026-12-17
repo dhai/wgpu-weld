@@ -563,6 +563,8 @@ while let Some(event) = producer.poll_web_event() {
         }
         CefSurfaceEvent::Navigation(event) => { /* ... */ }
         CefSurfaceEvent::WebMessage(message) => { /* ... */ }
+        // `postMessage(arrayBuffer)` on the page bridge (src/bridge.rs)
+        CefSurfaceEvent::WebBinary(bytes) => { /* ... */ }
         _ => {}
     }
 }

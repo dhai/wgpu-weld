@@ -146,6 +146,8 @@ mod callback_lock_tests {
     }
 }
 
+#[cfg_attr(not(feature = "cef-runtime"), allow(dead_code))]
+pub mod bridge;
 pub mod error;
 pub mod native_frame;
 pub mod runtime;
@@ -216,6 +218,7 @@ pub use linux_cef::{LinuxCefConfig as PlatformCefConfig, LinuxCefProducer as Pla
 // ── Flat re-exports ───────────────────────────────────────────────────────────
 
 pub use auth::AuthId;
+pub use bridge::{SharedRegion, region_name};
 pub use downloads::DownloadId;
 pub use error::WeldError;
 #[cfg(windows)]

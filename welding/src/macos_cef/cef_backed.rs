@@ -640,6 +640,11 @@ cef::wrap_client! {
                     }
                     return 1;
                 }
+                if name == crate::bridge::PAGE_BINARY {
+                    let bytes = crate::bridge::cef_backed::with_bytes(msg, <[u8]>::to_vec);
+                    self.events.push(CefSurfaceEvent::WebBinary(bytes));
+                    return 1;
+                }
                 if name != "weld.message" { return 0; }
                 if let Some(args) = msg.argument_list() {
                     let text = cef::CefString::from(&args.string(0)).to_string();
