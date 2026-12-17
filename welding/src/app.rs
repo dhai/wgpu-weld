@@ -112,53 +112,20 @@ mod cef_backed {
 
     // The page bridge's `postMessage(text)`: the text to the browser
     // process as `weld.message` (a `WebMessage` event there); an
-    // `ArrayBuffer`, as `weld.binary` (`WebBinary`: bridge.rs). Its
-    // `map`, `read`, `write`: the shared region (bridge.rs).
+    // `ArrayBuffer`, as `weld.binary` (`WebBinary`: bridge.rs).
     cef::wrap_v8_handler! {
         pub(crate) struct WeldBridgeHandler {}
 
         impl V8Handler {
             fn execute(
                 &self,
-                name: Option<&cef::CefString>,
+                _name: Option<&cef::CefString>,
                 _object: Option<&mut cef::V8Value>,
                 arguments: Option<&[Option<cef::V8Value>]>,
-                retval: Option<&mut Option<cef::V8Value>>,
+                _retval: Option<&mut Option<cef::V8Value>>,
                 exception: Option<&mut cef::CefString>,
             ) -> ::std::os::raw::c_int {
                 crate::callback_boundary(|| {
-                    let name = name.map(|n| n.to_string()).unwrap_or_default();
-                    if let Some(probed) = crate::bridge::cef_backed::probe(&name, arguments.unwrap_or_default()) {
-                        match probed {
-                            Ok(value) => {
-                                if let Some(retval) = retval {
-                                    *retval = Some(value);
-                                }
-                            }
-                            Err(e) => {
-                                if let Some(x) = exception {
-                                    x.try_set(&e);
-                                }
-                            }
-                        }
-                        return 1;
-                    }
-                    if name != "postMessage" {
-                        match crate::bridge::cef_backed::shared(&name, arguments.unwrap_or_default()) {
-                            Ok(n) => {
-                                if let Some(retval) = retval {
-                                    *retval = cef::v8_value_create_double(n);
-                                }
-                            }
-                            Err(e) => {
-                                // in place: cef-rs does not copy a new string back
-                                if let Some(x) = exception {
-                                    x.try_set(&e);
-                                }
-                            }
-                        }
-                        return 1;
-                    }
                     let first = arguments.and_then(|a| a.first()).and_then(Option::as_ref);
                     if let Some(mut message) = first.and_then(crate::bridge::cef_backed::page_bytes) {
                         if let Some(frame) = cef::v8_context_get_current_context().and_then(|c| c.frame()) {
@@ -216,11 +183,9 @@ mod cef_backed {
                     let Some(object) = cef::v8_value_create_object(None, None) else {
                         return;
                     };
-                    for name in ["postMessage", "map", "read", "write", "kind", "view"] {
-                        let fname: cef::CefString = name.into();
-                        if let Some(mut function) = cef::v8_value_create_function(Some(&fname), Some(&mut handler)) {
-                            object.set_value_bykey(Some(&fname), Some(&mut function), cef::V8Propertyattribute::default());
-                        }
+                    let fname: cef::CefString = "postMessage".into();
+                    if let Some(mut function) = cef::v8_value_create_function(Some(&fname), Some(&mut handler)) {
+                        object.set_value_bykey(Some(&fname), Some(&mut function), cef::V8Propertyattribute::default());
                     }
                     // what the host posts as process messages (bridge.rs) arrives
                     // as `post_web_message`'s does: a `message` event on window
