@@ -128,6 +128,21 @@ mod cef_backed {
             ) -> ::std::os::raw::c_int {
                 crate::callback_boundary(|| {
                     let name = name.map(|n| n.to_string()).unwrap_or_default();
+                    if let Some(probed) = crate::bridge::cef_backed::probe(&name, arguments.unwrap_or_default()) {
+                        match probed {
+                            Ok(value) => {
+                                if let Some(retval) = retval {
+                                    *retval = Some(value);
+                                }
+                            }
+                            Err(e) => {
+                                if let Some(x) = exception {
+                                    x.try_set(&e);
+                                }
+                            }
+                        }
+                        return 1;
+                    }
                     if name != "postMessage" {
                         match crate::bridge::cef_backed::shared(&name, arguments.unwrap_or_default()) {
                             Ok(n) => {
@@ -201,7 +216,7 @@ mod cef_backed {
                     let Some(object) = cef::v8_value_create_object(None, None) else {
                         return;
                     };
-                    for name in ["postMessage", "map", "read", "write"] {
+                    for name in ["postMessage", "map", "read", "write", "kind", "view"] {
                         let fname: cef::CefString = name.into();
                         if let Some(mut function) = cef::v8_value_create_function(Some(&fname), Some(&mut handler)) {
                             object.set_value_bykey(Some(&fname), Some(&mut function), cef::V8Propertyattribute::default());

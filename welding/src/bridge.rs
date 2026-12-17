@@ -418,6 +418,56 @@ pub(crate) mod cef_backed {
         }
     }
 
+    // The region is the mapping's (`MAPPED`): V8 lets go, nothing to free.
+    wrap_v8_array_buffer_release_callback! {
+        struct KeepMapping;
+
+        impl V8ArrayBufferReleaseCallback {
+            fn release_buffer(&self, _buffer: *mut u8) {}
+        }
+    }
+
+    /// The SharedArrayBuffer probe (browsers.md §5.3): `kind(value)`, what
+    /// CEF makes of a value; `view()`, an `ArrayBuffer` over the mapped
+    /// region itself, no copy (CEF's header: null under V8's sandbox).
+    pub(crate) fn probe(name: &str, args: &[Option<V8Value>]) -> Option<Result<V8Value, String>> {
+        let arg = |i: usize| args.get(i).and_then(Option::as_ref);
+        match name {
+            "kind" => {
+                let text = arg(0).map_or_else(
+                    || "no argument".to_owned(),
+                    |v| {
+                        let buffer = v.is_array_buffer() != 0;
+                        format!(
+                            "object {} array_buffer {} byte_length {} data {}",
+                            v.is_object() != 0,
+                            buffer,
+                            if buffer {
+                                v.array_buffer_byte_length()
+                            } else {
+                                0
+                            },
+                            buffer && !v.array_buffer_data().is_null(),
+                        )
+                    },
+                );
+                Some(
+                    v8_value_create_string(Some(&text.as_str().into()))
+                        .ok_or_else(|| "no string".to_owned()),
+                )
+            },
+            "view" => Some(MAPPED.with(|m| {
+                let m = m.borrow();
+                let mapped = m.as_ref().ok_or("nothing mapped")?;
+                let mut keep = KeepMapping::new();
+                v8_value_create_array_buffer(mapped.ptr, mapped.size, Some(&mut keep)).ok_or_else(
+                    || "CreateArrayBuffer over the region gave null (V8's sandbox)".to_owned(),
+                )
+            })),
+            _ => None,
+        }
+    }
+
     /// `onyxHost.map(name, size)`, `read(buffer, offset)`, `write(buffer,
     /// offset)`: the bytes copied, or what went wrong.
     pub(crate) fn shared(name: &str, args: &[Option<V8Value>]) -> Result<f64, String> {
