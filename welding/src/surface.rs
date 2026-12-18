@@ -88,6 +88,8 @@ impl std::fmt::Display for WebRequestId {
 pub enum CefSurfaceEvent {
     Navigation(NavigationEvent),
     WebMessage(String),
+    /// The page's bytes (`postMessage(arrayBuffer)` on the page bridge: bridge.rs).
+    WebBinary(Vec<u8>),
     /// The producer hit a terminal failure and cannot deliver further frames.
     /// The host should stop presenting the surface and recreate it.
     ProducerFailed {
@@ -221,6 +223,55 @@ impl WebPoster {
         let url: cef::CefString = "weld://post_web_message".into();
         frame.execute_java_script(Some(&code), Some(&url), 0);
         Ok(())
+    }
+}
+
+#[cfg(feature = "cef-runtime")]
+impl WebPoster {
+    // A process message to the page's main frame (bridge.rs).
+    fn send(&self, message: Option<cef::ProcessMessage>) -> Result<(), WeldError> {
+        use cef::{ImplBrowser, ImplFrame};
+        let mut message =
+            message.ok_or_else(|| WeldError::BrowserOp("no process message".into()))?;
+        let browser = self
+            .0
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        let frame = browser
+            .and_then(|b| b.main_frame())
+            .ok_or_else(|| WeldError::BrowserOp("the page has no main frame".into()))?;
+        frame.send_process_message(cef::ProcessId::RENDERER, Some(&mut message));
+        Ok(())
+    }
+
+    /// `message` to the page as [`post`](Self::post) does, but as a
+    /// process message: no script made and compiled for it (bridge.rs).
+    ///
+    /// # Errors
+    /// The browser is gone, or has no main frame yet.
+    pub fn post_text(&self, message: &str) -> Result<(), WeldError> {
+        use cef::{ImplListValue, ImplProcessMessage};
+        let name: cef::CefString = crate::bridge::HOST_TEXT.into();
+        let built = cef::process_message_create(Some(&name));
+        if let Some(list) = built.as_ref().and_then(ImplProcessMessage::argument_list) {
+            let text: cef::CefString = message.into();
+            list.set_string(0, Some(&text));
+        }
+        self.send(built)
+    }
+
+    /// `bytes` to the page: a `message` event whose `data` is an
+    /// `ArrayBuffer` of them (bridge.rs).
+    ///
+    /// # Errors
+    /// The browser is gone, or has no main frame yet.
+    pub fn post_binary(&self, bytes: &[u8]) -> Result<(), WeldError> {
+        self.send(crate::bridge::cef_backed::binary_message(
+            crate::bridge::HOST_BINARY,
+            bytes,
+        ))
     }
 }
 

@@ -111,7 +111,8 @@ mod cef_backed {
     use std::sync::Arc;
 
     // The page bridge's `postMessage(text)`: the text to the browser
-    // process as `weld.message` (a `WebMessage` event there).
+    // process as `weld.message` (a `WebMessage` event there); an
+    // `ArrayBuffer`, as `weld.binary` (`WebBinary`: bridge.rs).
     cef::wrap_v8_handler! {
         pub(crate) struct WeldBridgeHandler {}
 
@@ -125,6 +126,13 @@ mod cef_backed {
                 exception: Option<&mut cef::CefString>,
             ) -> ::std::os::raw::c_int {
                 crate::callback_boundary(|| {
+                    let first = arguments.and_then(|a| a.first()).and_then(Option::as_ref);
+                    if let Some(mut message) = first.and_then(crate::bridge::cef_backed::page_bytes) {
+                        if let Some(frame) = cef::v8_context_get_current_context().and_then(|c| c.frame()) {
+                            frame.send_process_message(cef::ProcessId::BROWSER, Some(&mut message));
+                        }
+                        return 1;
+                    }
                     let text = arguments
                         .and_then(|a| a.first())
                         .and_then(Option::as_ref)
@@ -132,7 +140,7 @@ mod cef_backed {
                         .map(|v| cef::CefString::from(&v.string_value()).to_string());
                     let Some(text) = text else {
                         if let Some(e) = exception {
-                            *e = "postMessage takes one string".into();
+                            e.try_set("postMessage takes one string or ArrayBuffer");
                         }
                         return 1;
                     };
@@ -171,15 +179,26 @@ mod cef_backed {
                         return;
                     }
                     let Some(global) = context.global() else { return };
-                    let fname: cef::CefString = "postMessage".into();
                     let mut handler = WeldBridgeHandler::new();
-                    let (Some(mut function), Some(mut object)) = (
-                        cef::v8_value_create_function(Some(&fname), Some(&mut handler)),
-                        cef::v8_value_create_object(None, None),
-                    ) else {
+                    let Some(object) = cef::v8_value_create_object(None, None) else {
                         return;
                     };
-                    object.set_value_bykey(Some(&fname), Some(&mut function), cef::V8Propertyattribute::default());
+                    let fname: cef::CefString = "postMessage".into();
+                    if let Some(mut function) = cef::v8_value_create_function(Some(&fname), Some(&mut handler)) {
+                        object.set_value_bykey(Some(&fname), Some(&mut function), cef::V8Propertyattribute::default());
+                    }
+                    // what the host posts as process messages (bridge.rs) arrives
+                    // as `post_web_message`'s does: a `message` event on window
+                    let code: cef::CefString = DELIVER.into();
+                    let url: cef::CefString = "weld://deliver".into();
+                    let (mut deliver, mut exception) = (None, None);
+                    if context.eval(Some(&code), Some(&url), 0, Some(&mut deliver), Some(&mut exception)) != 0
+                        && let Some(mut deliver) = deliver
+                    {
+                        let key: cef::CefString = DELIVER_KEY.into();
+                        object.set_value_bykey(Some(&key), Some(&mut deliver), cef::V8Propertyattribute::default());
+                    }
+                    let mut object = object;
                     let key: cef::CefString = bridge.into();
                     global.set_value_bykey(Some(&key), Some(&mut object), cef::V8Propertyattribute::default());
                 })
@@ -196,7 +215,12 @@ mod cef_backed {
                     let (Some(frame), Some(message)) = (frame, message) else {
                         return 0;
                     };
-                    if cef::CefString::from(&message.name()).to_string() != EVAL_REQUEST {
+                    let name = cef::CefString::from(&message.name()).to_string();
+                    if name == crate::bridge::HOST_TEXT || name == crate::bridge::HOST_BINARY {
+                        deliver(frame, message, name == crate::bridge::HOST_BINARY);
+                        return 1;
+                    }
+                    if name != EVAL_REQUEST {
                         return 0;
                     }
                     let Some(args) = message.argument_list() else {
@@ -253,6 +277,41 @@ mod cef_backed {
                 })
             }
         }
+    }
+
+    /// The function that raises a host's post on the page, kept on the bridge.
+    const DELIVER: &str = "(function(data){window.dispatchEvent(new MessageEvent('message',{data:data,origin:'weld'}));})";
+    const DELIVER_KEY: &str = "_deliver";
+
+    // A host's post as a process message (bridge.rs): its text, or its
+    // bytes as an `ArrayBuffer`, given to the bridge's `_deliver`.
+    fn deliver(frame: &mut cef::Frame, message: &mut cef::ProcessMessage, binary: bool) {
+        let Some(context) = frame.v8_context() else {
+            return;
+        };
+        if context.enter() == 0 {
+            return;
+        }
+        let data = if binary {
+            crate::bridge::cef_backed::with_bytes(message, crate::bridge::cef_backed::array_buffer)
+        } else {
+            let text = message.argument_list().map(|l| l.string(0));
+            text.and_then(|t| cef::v8_value_create_string(Some(&cef::CefString::from(&t))))
+        };
+        let bridge = crate::scheme::page_bridge().map(cef::CefString::from);
+        let deliver = context
+            .global()
+            .and_then(|g| g.value_bykey(bridge.as_ref()))
+            .and_then(|b| b.value_bykey(Some(&DELIVER_KEY.into())));
+        if let (Some(deliver), Some(data)) = (deliver, data) {
+            let mut context = context.clone();
+            let _ = deliver.execute_function_with_context(
+                Some(&mut context),
+                None,
+                Some(&[Some(data)]),
+            );
+        }
+        context.exit();
     }
 
     cef::wrap_app! {

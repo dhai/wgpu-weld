@@ -146,6 +146,8 @@ mod callback_lock_tests {
     }
 }
 
+#[cfg_attr(not(feature = "cef-runtime"), allow(dead_code))]
+mod bridge;
 pub mod error;
 pub mod native_frame;
 pub mod runtime;
